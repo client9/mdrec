@@ -1,0 +1,415 @@
+package mdrec
+
+import (
+	"strings"
+	"testing"
+)
+
+// ── GetSubSection ────────────────────────────────────────────────────────────
+
+func TestGetSubSection_basic(t *testing.T) {
+	s := GetSubSection([]byte(subsectionTestDoc), "notes")
+	if s.Name != "notes" {
+		t.Errorf("Name: got %q, want %q", s.Name, "notes")
+	}
+	if s.Format != FormatSubsections {
+		t.Errorf("Format: got %v, want FormatSubsections", s.Format)
+	}
+	if len(s.List) != 2 {
+		t.Fatalf("List len: got %d, want 2", len(s.List))
+	}
+	if s.List[0].Name != "source" || s.List[0].Value != "Parish register of Neville, Ohio." {
+		t.Errorf("List[0]: got {%q %q}", s.List[0].Name, s.List[0].Value)
+	}
+	if s.List[1].Name != "commentary" {
+		t.Errorf("List[1].Name: got %q", s.List[1].Name)
+	}
+	if !strings.Contains(s.List[1].Value, "eldest son") {
+		t.Errorf("List[1].Value: got %q", s.List[1].Value)
+	}
+}
+
+func TestGetSubSection_notFound(t *testing.T) {
+	s := GetSubSection([]byte(subsectionTestDoc), "missing")
+	if s.Name != "" || s.List != nil {
+		t.Errorf("expected zero Section, got %+v", s)
+	}
+}
+
+// ── Section.String ───────────────────────────────────────────────────────────
+
+func TestSection_String_subsections(t *testing.T) {
+	s := Section{
+		Name:   "notes",
+		Format: FormatSubsections,
+		List: []Pair{
+			{Name: "source", Value: "Parish register of Neville, Ohio."},
+			{Name: "commentary", Value: "He was the eldest son."},
+		},
+	}
+	want := "## notes\n\n### source\n\nParish register of Neville, Ohio.\n\n### commentary\n\nHe was the eldest son."
+	if got := s.String(); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestSection_String_subsections_roundtrip(t *testing.T) {
+	s := GetSubSection([]byte(subsectionTestDoc), "notes")
+	out := s.String()
+	s2 := GetSubSection([]byte(out+"\n\n## next\n"), "notes")
+	if s2.Name != s.Name || len(s2.List) != len(s.List) {
+		t.Errorf("roundtrip mismatch:\norig  %+v\nafter %+v", s, s2)
+	}
+	for i := range s.List {
+		if s2.List[i] != s.List[i] {
+			t.Errorf("List[%d]: got %+v, want %+v", i, s2.List[i], s.List[i])
+		}
+	}
+}
+
+func TestSection_String_full(t *testing.T) {
+	s := Section{
+		Name: "birth",
+		List: []Pair{
+			{Name: "date", Value: "15-may-1847"},
+			{Name: "place", Value: "neville, clermont,ohio,usa"},
+		},
+		Body: "Free form commentary.",
+	}
+	want := "## birth\n\n- **date** 15-may-1847\n- **place** neville, clermont,ohio,usa\n\nFree form commentary."
+	if got := s.String(); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestSection_String_listOnly(t *testing.T) {
+	s := Section{
+		List: []Pair{
+			{Name: "key", Value: "value"},
+		},
+	}
+	want := "- **key** value"
+	if got := s.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestSection_String_noValuePairs(t *testing.T) {
+	s := Section{
+		List: []Pair{
+			{Name: "alpha"},
+			{Name: "beta"},
+		},
+	}
+	want := "- alpha\n- beta"
+	if got := s.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestSection_String_bodyOnly(t *testing.T) {
+	s := Section{Body: "just some text"}
+	if got := s.String(); got != "just some text" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSection_String_empty(t *testing.T) {
+	if got := (Section{}).String(); got != "" {
+		t.Errorf("got %q, want empty", got)
+	}
+}
+
+func TestSection_String_roundtrip(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	birth := doc.Sections[0]
+	out := birth.String()
+	doc2 := Parse([]byte(out + "\n\n## next\n"))
+	if len(doc2.Sections) == 0 {
+		t.Fatal("roundtrip produced no sections")
+	}
+	birth2 := doc2.Sections[0]
+	if birth2.Body != birth.Body || len(birth2.List) != len(birth.List) {
+		t.Errorf("roundtrip mismatch:\norig  %+v\nafter %+v", birth, birth2)
+	}
+	for i := range birth.List {
+		if birth2.List[i] != birth.List[i] {
+			t.Errorf("List[%d]: got %+v, want %+v", i, birth2.List[i], birth.List[i])
+		}
+	}
+}
+
+// ── Parse ────────────────────────────────────────────────────────────────────
+
+func TestParse_h1(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	if doc.Name != "My Document" {
+		t.Errorf("Name: got %q", doc.Name)
+	}
+	if len(doc.List) != 2 {
+		t.Fatalf("List len: got %d, want 2", len(doc.List))
+	}
+	if doc.List[0].Name != "author" || doc.List[0].Value != "John Smith" {
+		t.Errorf("List[0]: got {%q %q}", doc.List[0].Name, doc.List[0].Value)
+	}
+	if doc.List[1].Name != "date" || doc.List[1].Value != "2024" {
+		t.Errorf("List[1]: got {%q %q}", doc.List[1].Name, doc.List[1].Value)
+	}
+	if doc.Body != "Introductory text." {
+		t.Errorf("Body: got %q", doc.Body)
+	}
+}
+
+func TestParse_sections(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	want := []string{"birth", "death", "empty", "listonly", "nolist", "tags"}
+	if len(doc.Sections) != len(want) {
+		t.Fatalf("Sections len: got %d, want %d", len(doc.Sections), len(want))
+	}
+	for i, name := range want {
+		if doc.Sections[i].Name != name {
+			t.Errorf("Sections[%d].Name: got %q, want %q", i, doc.Sections[i].Name, name)
+		}
+	}
+}
+
+func TestParse_structured(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	s := doc.Sections[0] // birth
+	if len(s.List) != 2 {
+		t.Fatalf("List len: got %d, want 2", len(s.List))
+	}
+	if s.List[0].Name != "date" || s.List[0].Value != "15-may-1847" {
+		t.Errorf("List[0]: got {%q %q}", s.List[0].Name, s.List[0].Value)
+	}
+	if s.List[1].Name != "place" || s.List[1].Value != "neville, clermont,ohio,usa" {
+		t.Errorf("List[1]: got {%q %q}", s.List[1].Name, s.List[1].Value)
+	}
+	if s.Body != "Free form commentary." {
+		t.Errorf("Body: got %q", s.Body)
+	}
+}
+
+func TestParse_multiLineValue(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	s := doc.Sections[1] // death
+	if len(s.List) != 3 {
+		t.Fatalf("List len: got %d, want 3", len(s.List))
+	}
+	if s.List[1].Name != "note" {
+		t.Errorf("List[1].Name: got %q", s.List[1].Name)
+	}
+	if !strings.Contains(s.List[1].Value, "multi line note") {
+		t.Errorf("List[1].Value: got %q", s.List[1].Value)
+	}
+}
+
+func TestParse_empty(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	s := doc.Sections[2] // empty
+	if s.List != nil || s.Body != "" {
+		t.Errorf("expected empty section, got %+v", s)
+	}
+}
+
+func TestParse_listOnly(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	s := doc.Sections[3] // listonly
+	if len(s.List) != 1 || s.List[0].Name != "key" || s.List[0].Value != "value" {
+		t.Errorf("List: got %+v", s.List)
+	}
+	if s.Body != "" {
+		t.Errorf("Body: got %q, want empty", s.Body)
+	}
+}
+
+func TestParse_freeForm(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	s := doc.Sections[4] // nolist
+	if s.List != nil {
+		t.Errorf("List: expected nil, got %+v", s.List)
+	}
+	if s.Body != "just some text" {
+		t.Errorf("Body: got %q", s.Body)
+	}
+}
+
+func TestParse_tags(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	s := doc.Sections[5] // tags
+	if len(s.List) != 3 {
+		t.Fatalf("List len: got %d, want 3", len(s.List))
+	}
+	for i, want := range []string{"alpha", "beta", "gamma"} {
+		if s.List[i].Name != want || s.List[i].Value != "" {
+			t.Errorf("List[%d]: got {%q %q}", i, s.List[i].Name, s.List[i].Value)
+		}
+	}
+}
+
+func TestParse_noH1(t *testing.T) {
+	src := "## only\n\n- **k** v\n"
+	doc := Parse([]byte(src))
+	if doc.Name != "" {
+		t.Errorf("Name: got %q, want empty", doc.Name)
+	}
+	if doc.List != nil || doc.Body != "" {
+		t.Errorf("unexpected preamble: List=%v Body=%q", doc.List, doc.Body)
+	}
+	if len(doc.Sections) != 1 || doc.Sections[0].Name != "only" {
+		t.Errorf("Sections: got %+v", doc.Sections)
+	}
+}
+
+func TestParse_emptyDoc(t *testing.T) {
+	doc := Parse([]byte(""))
+	if doc.Name != "" || doc.List != nil || doc.Body != "" || doc.Sections != nil {
+		t.Errorf("expected zero Doc, got %+v", doc)
+	}
+}
+
+func TestParse_caseInsensitive(t *testing.T) {
+	doc := Parse([]byte("## BIRTH\n\n- **k** v\n"))
+	if len(doc.Sections) != 1 || doc.Sections[0].Name != "BIRTH" {
+		t.Errorf("Sections: got %+v", doc.Sections)
+	}
+}
+
+// ── Doc.String ───────────────────────────────────────────────────────────────
+
+func TestDoc_String_empty(t *testing.T) {
+	if got := (Doc{}).String(); got != "" {
+		t.Errorf("got %q, want empty", got)
+	}
+}
+
+func TestDoc_String_nameOnly(t *testing.T) {
+	d := Doc{Name: "My Document"}
+	if got := d.String(); got != "# My Document" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestDoc_String_full(t *testing.T) {
+	d := Doc{
+		Name: "My Document",
+		List: []Pair{
+			{Name: "author", Value: "John Smith"},
+		},
+		Body: "Intro.",
+		Sections: []Section{
+			{Name: "birth", List: []Pair{{Name: "date", Value: "1847"}}, Body: "Note."},
+		},
+	}
+	want := "# My Document\n\n- **author** John Smith\n\nIntro.\n\n## birth\n\n- **date** 1847\n\nNote."
+	if got := d.String(); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestDoc_String_noH1(t *testing.T) {
+	d := Doc{
+		Sections: []Section{
+			{Name: "only", List: []Pair{{Name: "k", Value: "v"}}},
+		},
+	}
+	want := "## only\n\n- **k** v"
+	if got := d.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestDoc_String_roundtrip(t *testing.T) {
+	orig := Parse([]byte(parseTestDoc))
+	out := orig.String()
+	got := Parse([]byte(out))
+
+	if got.Name != orig.Name {
+		t.Errorf("Name: got %q, want %q", got.Name, orig.Name)
+	}
+	if got.Body != orig.Body {
+		t.Errorf("Body: got %q, want %q", got.Body, orig.Body)
+	}
+	if len(got.List) != len(orig.List) {
+		t.Fatalf("List len: got %d, want %d", len(got.List), len(orig.List))
+	}
+	for i := range orig.List {
+		if got.List[i] != orig.List[i] {
+			t.Errorf("List[%d]: got %+v, want %+v", i, got.List[i], orig.List[i])
+		}
+	}
+	if len(got.Sections) != len(orig.Sections) {
+		t.Fatalf("Sections len: got %d, want %d", len(got.Sections), len(orig.Sections))
+	}
+	for i := range orig.Sections {
+		g, o := got.Sections[i], orig.Sections[i]
+		if g.Name != o.Name || g.Body != o.Body || len(g.List) != len(o.List) {
+			t.Errorf("Sections[%d]: got %+v, want %+v", i, g, o)
+			continue
+		}
+		for j := range o.List {
+			if g.List[j] != o.List[j] {
+				t.Errorf("Sections[%d].List[%d]: got %+v, want %+v", i, j, g.List[j], o.List[j])
+			}
+		}
+	}
+}
+
+// ── test documents ───────────────────────────────────────────────────────────
+
+const subsectionTestDoc = `## notes
+
+### source
+
+Parish register of Neville, Ohio.
+
+### commentary
+
+He was the eldest son.
+Born in Ireland, emigrated circa 1820.
+
+## other
+
+### key
+
+value
+`
+
+const parseTestDoc = `# My Document
+
+- **author** John Smith
+- **date** 2024
+
+Introductory text.
+
+## birth
+
+- **date** 15-may-1847
+- **place** neville, clermont,ohio,usa
+
+Free form commentary.
+
+## death
+
+- **date** 19-may-1929
+- **note**
+    this is a
+    multi line note
+- **next** abc
+
+## empty
+
+## listonly
+
+- **key** value
+
+## nolist
+
+just some text
+
+## tags
+
+- alpha
+- beta
+- gamma
+`

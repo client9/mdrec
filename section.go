@@ -1,0 +1,322 @@
+package mdrec
+
+import (
+	"strings"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+)
+
+// SectionFormat indicates how a Section's List is serialized in markdown.
+type SectionFormat int
+
+const (
+	// FormatList renders pairs as a bullet list: - **key** value
+	FormatList SectionFormat = iota
+	// FormatSubsections renders pairs as H3 subsections with free-form markdown values.
+	FormatSubsections
+)
+
+// Pair holds a key-value entry. Value may be multiline.
+type Pair struct {
+	Name  string
+	Value string
+}
+
+// Section represents a parsed H2 section from a structured markdown document.
+type Section struct {
+	Name   string        // text of the H2 heading
+	Format SectionFormat // controls String() output and how List was parsed
+	List   []Pair        // key-value pairs (FormatList: only set when list is first element)
+	Body   string        // raw source: after the list (structured), or full content (free-form)
+}
+
+// Doc represents a parsed markdown document.
+type Doc struct {
+	Name     string    // H1 heading text, empty if none
+	List     []Pair    // key-value pairs from the preamble (H1 section, structured mode)
+	Body     string    // free-form content from the preamble (H1 section)
+	Sections []Section // H2 sections in document order
+}
+
+// Parse parses an entire markdown document into a Doc. If the first non-empty
+// block is an H1, its text becomes Doc.Name and its content is parsed into
+// Doc.List and Doc.Body using the same rule as H2 sections. Each H2 becomes a
+// Section in Doc.Sections.
+func Parse(src []byte) Doc {
+	reader := text.NewReader(src)
+	astDoc := goldmark.New().Parser().Parse(reader)
+
+	var result Doc
+	n := astDoc.FirstChild()
+
+	// Optional H1 at the document start becomes the document name.
+	if n != nil {
+		if h, ok := n.(*ast.Heading); ok && h.Level == 1 {
+			result.Name = strings.TrimSpace(nodeInlineText(h, src))
+			n = h.NextSibling()
+		}
+	}
+
+	// Collect preamble nodes (between H1 and first H2).
+	var preamble []ast.Node
+	for ; n != nil; n = n.NextSibling() {
+		if h, ok := n.(*ast.Heading); ok && h.Level <= 2 {
+			break
+		}
+		preamble = append(preamble, n)
+	}
+	result.List, result.Body = parseNodes(preamble, src)
+
+	// Parse each H2 section.
+	for n != nil {
+		h, ok := n.(*ast.Heading)
+		if !ok || h.Level != 2 {
+			n = n.NextSibling()
+			continue
+		}
+		s := Section{
+			Name:   strings.TrimSpace(nodeInlineText(h, src)),
+			Format: FormatList,
+		}
+		var content []ast.Node
+		for n = h.NextSibling(); n != nil; n = n.NextSibling() {
+			if hh, ok := n.(*ast.Heading); ok && hh.Level <= 2 {
+				break
+			}
+			content = append(content, n)
+		}
+		s.List, s.Body = parseNodes(content, src)
+		result.Sections = append(result.Sections, s)
+	}
+
+	return result
+}
+
+// parseNodes applies the first-element rule to a slice of block nodes:
+// if the first node is a list, parse it as key-value pairs and collect
+// the rest as Body; otherwise collect everything as Body.
+func parseNodes(nodes []ast.Node, src []byte) (list []Pair, body string) {
+	if len(nodes) == 0 {
+		return
+	}
+	start := 0
+	if l, ok := nodes[0].(*ast.List); ok {
+		for item := l.FirstChild(); item != nil; item = item.NextSibling() {
+			if li, ok := item.(*ast.ListItem); ok {
+				list = append(list, parsePair(li, src))
+			}
+		}
+		start = 1
+	}
+	var parts []string
+	for _, node := range nodes[start:] {
+		parts = append(parts, blockSource(node, src))
+	}
+	body = strings.TrimSpace(strings.Join(parts, ""))
+	return
+}
+
+// String renders the document as a full markdown document.
+func (d Doc) String() string {
+	var parts []string
+	if d.Name != "" {
+		parts = append(parts, "# "+d.Name)
+	}
+	if len(d.List) > 0 {
+		var lines []string
+		for _, p := range d.List {
+			if p.Value != "" {
+				lines = append(lines, "- **"+p.Name+"** "+p.Value)
+			} else {
+				lines = append(lines, "- "+p.Name)
+			}
+		}
+		parts = append(parts, strings.Join(lines, "\n"))
+	}
+	if d.Body != "" {
+		parts = append(parts, d.Body)
+	}
+	for _, s := range d.Sections {
+		parts = append(parts, s.String())
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// String renders the section back to markdown including the H2 heading.
+func (s Section) String() string {
+	switch s.Format {
+	case FormatSubsections:
+		return s.stringSubsections()
+	default:
+		return s.stringList()
+	}
+}
+
+func (s Section) stringList() string {
+	var parts []string
+	if s.Name != "" {
+		parts = append(parts, "## "+s.Name)
+	}
+	if len(s.List) > 0 {
+		var lines []string
+		for _, p := range s.List {
+			if p.Value != "" {
+				lines = append(lines, "- **"+p.Name+"** "+p.Value)
+			} else {
+				lines = append(lines, "- "+p.Name)
+			}
+		}
+		parts = append(parts, strings.Join(lines, "\n"))
+	}
+	if s.Body != "" {
+		parts = append(parts, s.Body)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func (s Section) stringSubsections() string {
+	var parts []string
+	if s.Name != "" {
+		parts = append(parts, "## "+s.Name)
+	}
+	for _, p := range s.List {
+		block := "### " + p.Name
+		if p.Value != "" {
+			block += "\n\n" + p.Value
+		}
+		parts = append(parts, block)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// GetSubSection finds the H2 section with the given name (case-insensitive) and
+// parses it as an H3 subsection section (FormatSubsections). Each H3 becomes a
+// Pair whose Value is the raw markdown source between that H3 and the next heading.
+func GetSubSection(src []byte, name string) Section {
+	reader := text.NewReader(src)
+	doc := goldmark.New().Parser().Parse(reader)
+
+	h2 := findH2(doc, src, name)
+	if h2 == nil {
+		return Section{}
+	}
+
+	result := Section{
+		Name:   strings.TrimSpace(nodeInlineText(h2, src)),
+		Format: FormatSubsections,
+	}
+
+	var h3 *ast.Heading
+	for n := h2.NextSibling(); n != nil; n = n.NextSibling() {
+		h, ok := n.(*ast.Heading)
+		if !ok {
+			continue
+		}
+		if h.Level <= 2 {
+			break
+		}
+		if h.Level == 3 {
+			if h3 != nil {
+				result.List = append(result.List, collectSubPair(h3, n, src))
+			}
+			h3 = h
+		}
+	}
+	if h3 != nil {
+		result.List = append(result.List, collectSubPair(h3, nil, src))
+	}
+
+	return result
+}
+
+// collectSubPair builds a Pair from an H3 node; end is the next heading (or nil for EOF).
+func collectSubPair(h3 *ast.Heading, end ast.Node, src []byte) Pair {
+	name := strings.TrimSpace(nodeInlineText(h3, src))
+	var parts []string
+	for n := h3.NextSibling(); n != end && n != nil; n = n.NextSibling() {
+		if _, ok := n.(*ast.Heading); ok {
+			break
+		}
+		parts = append(parts, blockSource(n, src))
+	}
+	return Pair{Name: name, Value: strings.TrimSpace(strings.Join(parts, ""))}
+}
+
+// findH2 returns the first H2 node whose text matches name (case-insensitive).
+func findH2(doc ast.Node, src []byte, name string) *ast.Heading {
+	for n := doc.FirstChild(); n != nil; n = n.NextSibling() {
+		h, ok := n.(*ast.Heading)
+		if !ok || h.Level != 2 {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(nodeInlineText(h, src)), name) {
+			return h
+		}
+	}
+	return nil
+}
+
+func parsePair(li *ast.ListItem, src []byte) Pair {
+	firstBlock := li.FirstChild()
+	if firstBlock == nil {
+		return Pair{}
+	}
+	firstInline := firstBlock.FirstChild()
+	if firstInline == nil {
+		return Pair{Name: strings.TrimSpace(nodeInlineText(firstBlock, src))}
+	}
+	em, ok := firstInline.(*ast.Emphasis)
+	if !ok || em.Level != 2 {
+		return Pair{Name: strings.TrimSpace(nodeInlineText(li, src))}
+	}
+	name := strings.TrimSpace(nodeInlineText(em, src))
+	var parts []string
+	if rest := strings.TrimSpace(nodeInlineTextFrom(firstInline.NextSibling(), src)); rest != "" {
+		parts = append(parts, rest)
+	}
+	for block := firstBlock.NextSibling(); block != nil; block = block.NextSibling() {
+		if t := strings.TrimSpace(nodeInlineText(block, src)); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return Pair{Name: name, Value: strings.Join(parts, "\n")}
+}
+
+// nodeInlineText extracts plain text from a node by collecting all Text leaf nodes.
+func nodeInlineText(n ast.Node, src []byte) string {
+	var buf strings.Builder
+	ast.Walk(n, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering {
+			if t, ok := node.(*ast.Text); ok {
+				buf.Write(t.Segment.Value(src))
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return buf.String()
+}
+
+// nodeInlineTextFrom collects inline text from n and all its right siblings.
+func nodeInlineTextFrom(n ast.Node, src []byte) string {
+	var buf strings.Builder
+	for ; n != nil; n = n.NextSibling() {
+		buf.WriteString(nodeInlineText(n, src))
+	}
+	return buf.String()
+}
+
+// blockSource returns the raw source bytes for a block node via its line segments.
+func blockSource(n ast.Node, src []byte) string {
+	lines := n.Lines()
+	if lines == nil || lines.Len() == 0 {
+		return ""
+	}
+	var buf strings.Builder
+	for i := 0; i < lines.Len(); i++ {
+		seg := lines.At(i)
+		buf.Write(seg.Value(src))
+	}
+	return buf.String()
+}
