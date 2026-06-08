@@ -12,9 +12,6 @@ func TestGetSubSection_basic(t *testing.T) {
 	if s.Name != "notes" {
 		t.Errorf("Name: got %q, want %q", s.Name, "notes")
 	}
-	if s.Format != FormatSubsections {
-		t.Errorf("Format: got %v, want FormatSubsections", s.Format)
-	}
 	if len(s.List) != 2 {
 		t.Fatalf("List len: got %d, want 2", len(s.List))
 	}
@@ -38,34 +35,6 @@ func TestGetSubSection_notFound(t *testing.T) {
 
 // ── Section.String ───────────────────────────────────────────────────────────
 
-func TestSection_String_subsections(t *testing.T) {
-	s := Section{
-		Name:   "notes",
-		Format: FormatSubsections,
-		List: []Pair{
-			{Name: "source", Value: "Parish register of Neville, Ohio."},
-			{Name: "commentary", Value: "He was the eldest son."},
-		},
-	}
-	want := "## notes\n\n### source\n\nParish register of Neville, Ohio.\n\n### commentary\n\nHe was the eldest son."
-	if got := s.String(); got != want {
-		t.Errorf("got:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-func TestSection_String_subsections_roundtrip(t *testing.T) {
-	s := GetSubSection([]byte(subsectionTestDoc), "notes")
-	out := s.String()
-	s2 := GetSubSection([]byte(out+"\n\n## next\n"), "notes")
-	if s2.Name != s.Name || len(s2.List) != len(s.List) {
-		t.Errorf("roundtrip mismatch:\norig  %+v\nafter %+v", s, s2)
-	}
-	for i := range s.List {
-		if s2.List[i] != s.List[i] {
-			t.Errorf("List[%d]: got %+v, want %+v", i, s2.List[i], s.List[i])
-		}
-	}
-}
 
 func TestSection_String_full(t *testing.T) {
 	s := Section{
@@ -275,6 +244,35 @@ func TestParse_caseInsensitive(t *testing.T) {
 	}
 }
 
+func TestParse_h3BetweenH2s(t *testing.T) {
+	// H3 nodes at doc root (outside any H2) must be skipped, not panicked on.
+	src := "## first\n\n### orphan\n\nsome text\n\n## second\n\n- **k** v\n"
+	doc := Parse([]byte(src))
+	if len(doc.Sections) != 2 {
+		t.Fatalf("Sections len: got %d, want 2", len(doc.Sections))
+	}
+	if doc.Sections[0].Name != "first" || doc.Sections[1].Name != "second" {
+		t.Errorf("Sections names: got %q %q", doc.Sections[0].Name, doc.Sections[1].Name)
+	}
+}
+
+func TestParse_looseListMultiBlock(t *testing.T) {
+	// Loose list items (blank-line separated) give ListItem multiple paragraph
+	// blocks; the continuation block text must be appended to the value.
+	src := "## s\n\n- **key**\n\n  continuation\n"
+	doc := Parse([]byte(src))
+	if len(doc.Sections) != 1 || len(doc.Sections[0].List) != 1 {
+		t.Fatalf("unexpected parse result: %+v", doc)
+	}
+	p := doc.Sections[0].List[0]
+	if p.Name != "key" {
+		t.Errorf("Name: got %q", p.Name)
+	}
+	if !strings.Contains(p.Value, "continuation") {
+		t.Errorf("Value: got %q, want continuation", p.Value)
+	}
+}
+
 // ── Doc.String ───────────────────────────────────────────────────────────────
 
 func TestDoc_String_empty(t *testing.T) {
@@ -304,6 +302,17 @@ func TestDoc_String_full(t *testing.T) {
 	want := "# My Document\n\n- **author** John Smith\n\nIntro.\n\n## birth\n\n- **date** 1847\n\nNote."
 	if got := d.String(); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestDoc_String_noValuePreamblePair(t *testing.T) {
+	d := Doc{
+		Name: "Tags",
+		List: []Pair{{Name: "alpha"}, {Name: "beta"}},
+	}
+	want := "# Tags\n\n- alpha\n- beta"
+	if got := d.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
@@ -355,7 +364,83 @@ func TestDoc_String_roundtrip(t *testing.T) {
 	}
 }
 
+// ── Footnotes ────────────────────────────────────────────────────────────────
+
+func TestParse_footnotes(t *testing.T) {
+	doc := Parse([]byte(footnoteTestDoc))
+	if len(doc.Footnotes) != 2 {
+		t.Fatalf("Footnotes len: got %d, want 2", len(doc.Footnotes))
+	}
+	if doc.Footnotes[0].Name != "1" || doc.Footnotes[0].Value != "First footnote." {
+		t.Errorf("Footnotes[0]: got {%q %q}", doc.Footnotes[0].Name, doc.Footnotes[0].Value)
+	}
+	if doc.Footnotes[1].Name != "src" || doc.Footnotes[1].Value != "Parish register, 1847." {
+		t.Errorf("Footnotes[1]: got {%q %q}", doc.Footnotes[1].Name, doc.Footnotes[1].Value)
+	}
+}
+
+func TestParse_footnotes_notInSectionBody(t *testing.T) {
+	doc := Parse([]byte(footnoteTestDoc))
+	if len(doc.Sections) != 1 {
+		t.Fatalf("Sections len: got %d, want 1", len(doc.Sections))
+	}
+	s := doc.Sections[0]
+	if strings.Contains(s.Body, "[^1]:") || strings.Contains(s.Body, "First footnote") {
+		t.Errorf("Section body contains footnote definition: %q", s.Body)
+	}
+}
+
+func TestParse_footnotes_referenceInBody(t *testing.T) {
+	doc := Parse([]byte(footnoteTestDoc))
+	s := doc.Sections[0]
+	if !strings.Contains(s.Body, "[^1]") {
+		t.Errorf("Section body should contain footnote reference [^1], got: %q", s.Body)
+	}
+}
+
+func TestDoc_String_footnotes(t *testing.T) {
+	d := Doc{
+		Name: "Test",
+		Footnotes: []Pair{
+			{Name: "1", Value: "First footnote."},
+			{Name: "src", Value: "Parish register, 1847."},
+		},
+	}
+	want := "# Test\n\n[^1]: First footnote.\n\n[^src]: Parish register, 1847."
+	if got := d.String(); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestDoc_String_footnotes_roundtrip(t *testing.T) {
+	orig := Parse([]byte(footnoteTestDoc))
+	out := orig.String()
+	got := Parse([]byte(out))
+
+	if len(got.Footnotes) != len(orig.Footnotes) {
+		t.Fatalf("Footnotes len: got %d, want %d", len(got.Footnotes), len(orig.Footnotes))
+	}
+	for i := range orig.Footnotes {
+		if got.Footnotes[i] != orig.Footnotes[i] {
+			t.Errorf("Footnotes[%d]: got %+v, want %+v", i, got.Footnotes[i], orig.Footnotes[i])
+		}
+	}
+}
+
 // ── test documents ───────────────────────────────────────────────────────────
+
+const footnoteTestDoc = `# Birth Record
+
+## birth
+
+- **date** 15-may-1847
+- **place** neville, ohio
+
+Born in Ireland.[^1] See also the parish record.[^src]
+
+[^1]: First footnote.
+[^src]: Parish register, 1847.
+`
 
 const subsectionTestDoc = `## notes
 

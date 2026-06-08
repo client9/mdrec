@@ -5,17 +5,9 @@ import (
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
-)
-
-// SectionFormat indicates how a Section's List is serialized in markdown.
-type SectionFormat int
-
-const (
-	// FormatList renders pairs as a bullet list: - **key** value
-	FormatList SectionFormat = iota
-	// FormatSubsections renders pairs as H3 subsections with free-form markdown values.
-	FormatSubsections
 )
 
 // Pair holds a key-value entry. Value may be multiline.
@@ -26,18 +18,18 @@ type Pair struct {
 
 // Section represents a parsed H2 section from a structured markdown document.
 type Section struct {
-	Name   string        // text of the H2 heading
-	Format SectionFormat // controls String() output and how List was parsed
-	List   []Pair        // key-value pairs (FormatList: only set when list is first element)
-	Body   string        // raw source: after the list (structured), or full content (free-form)
+	Name string  // text of the H2 heading
+	List []Pair  // key-value pairs; only set when a bullet list is the first element
+	Body string  // raw source: after the list (structured), or full content (free-form)
 }
 
 // Doc represents a parsed markdown document.
 type Doc struct {
-	Name     string    // H1 heading text, empty if none
-	List     []Pair    // key-value pairs from the preamble (H1 section, structured mode)
-	Body     string    // free-form content from the preamble (H1 section)
-	Sections []Section // H2 sections in document order
+	Name      string    // H1 heading text, empty if none
+	List      []Pair    // key-value pairs from the preamble (H1 section, structured mode)
+	Body      string    // free-form content from the preamble (H1 section)
+	Sections  []Section // H2 sections in document order
+	Footnotes []Pair    // footnote definitions: Name=label, Value=raw markdown content
 }
 
 // Parse parses an entire markdown document into a Doc. If the first non-empty
@@ -46,7 +38,7 @@ type Doc struct {
 // Section in Doc.Sections.
 func Parse(src []byte) Doc {
 	reader := text.NewReader(src)
-	astDoc := goldmark.New().Parser().Parse(reader)
+	astDoc := goldmark.New(goldmark.WithExtensions(extension.Footnote)).Parser().Parse(reader)
 
 	var result Doc
 	n := astDoc.FirstChild()
@@ -65,24 +57,33 @@ func Parse(src []byte) Doc {
 		if h, ok := n.(*ast.Heading); ok && h.Level <= 2 {
 			break
 		}
+		if _, ok := n.(*extast.FootnoteList); ok {
+			break
+		}
 		preamble = append(preamble, n)
 	}
 	result.List, result.Body = parseNodes(preamble, src)
 
-	// Parse each H2 section.
+	// Parse each H2 section, stopping at FootnoteList.
 	for n != nil {
+		if fl, ok := n.(*extast.FootnoteList); ok {
+			result.Footnotes = extractFootnotes(fl, src)
+			break
+		}
 		h, ok := n.(*ast.Heading)
 		if !ok || h.Level != 2 {
 			n = n.NextSibling()
 			continue
 		}
 		s := Section{
-			Name:   strings.TrimSpace(nodeInlineText(h, src)),
-			Format: FormatList,
+			Name: strings.TrimSpace(nodeInlineText(h, src)),
 		}
 		var content []ast.Node
 		for n = h.NextSibling(); n != nil; n = n.NextSibling() {
 			if hh, ok := n.(*ast.Heading); ok && hh.Level <= 2 {
+				break
+			}
+			if _, ok := n.(*extast.FootnoteList); ok {
 				break
 			}
 			content = append(content, n)
@@ -118,6 +119,26 @@ func parseNodes(nodes []ast.Node, src []byte) (list []Pair, body string) {
 	return
 }
 
+// extractFootnotes pulls footnote definitions out of a FootnoteList AST node.
+func extractFootnotes(fl *extast.FootnoteList, src []byte) []Pair {
+	var pairs []Pair
+	for n := fl.FirstChild(); n != nil; n = n.NextSibling() {
+		fn, ok := n.(*extast.Footnote)
+		if !ok {
+			continue
+		}
+		var parts []string
+		for child := fn.FirstChild(); child != nil; child = child.NextSibling() {
+			parts = append(parts, blockSource(child, src))
+		}
+		pairs = append(pairs, Pair{
+			Name:  string(fn.Ref),
+			Value: strings.TrimSpace(strings.Join(parts, "")),
+		})
+	}
+	return pairs
+}
+
 // String renders the document as a full markdown document.
 func (d Doc) String() string {
 	var parts []string
@@ -141,20 +162,14 @@ func (d Doc) String() string {
 	for _, s := range d.Sections {
 		parts = append(parts, s.String())
 	}
+	for _, p := range d.Footnotes {
+		parts = append(parts, "[^"+p.Name+"]: "+p.Value)
+	}
 	return strings.Join(parts, "\n\n")
 }
 
 // String renders the section back to markdown including the H2 heading.
 func (s Section) String() string {
-	switch s.Format {
-	case FormatSubsections:
-		return s.stringSubsections()
-	default:
-		return s.stringList()
-	}
-}
-
-func (s Section) stringList() string {
 	var parts []string
 	if s.Name != "" {
 		parts = append(parts, "## "+s.Name)
@@ -176,27 +191,12 @@ func (s Section) stringList() string {
 	return strings.Join(parts, "\n\n")
 }
 
-func (s Section) stringSubsections() string {
-	var parts []string
-	if s.Name != "" {
-		parts = append(parts, "## "+s.Name)
-	}
-	for _, p := range s.List {
-		block := "### " + p.Name
-		if p.Value != "" {
-			block += "\n\n" + p.Value
-		}
-		parts = append(parts, block)
-	}
-	return strings.Join(parts, "\n\n")
-}
-
 // GetSubSection finds the H2 section with the given name (case-insensitive) and
-// parses it as an H3 subsection section (FormatSubsections). Each H3 becomes a
-// Pair whose Value is the raw markdown source between that H3 and the next heading.
+// parses it using H3 headings as keys. Each H3 becomes a Pair whose Value is
+// the raw markdown source between that H3 and the next heading.
 func GetSubSection(src []byte, name string) Section {
 	reader := text.NewReader(src)
-	doc := goldmark.New().Parser().Parse(reader)
+	doc := goldmark.New(goldmark.WithExtensions(extension.Footnote)).Parser().Parse(reader)
 
 	h2 := findH2(doc, src, name)
 	if h2 == nil {
@@ -204,8 +204,7 @@ func GetSubSection(src []byte, name string) Section {
 	}
 
 	result := Section{
-		Name:   strings.TrimSpace(nodeInlineText(h2, src)),
-		Format: FormatSubsections,
+		Name: strings.TrimSpace(nodeInlineText(h2, src)),
 	}
 
 	var h3 *ast.Heading
@@ -287,7 +286,7 @@ func parsePair(li *ast.ListItem, src []byte) Pair {
 // nodeInlineText extracts plain text from a node by collecting all Text leaf nodes.
 func nodeInlineText(n ast.Node, src []byte) string {
 	var buf strings.Builder
-	ast.Walk(n, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+	_ = ast.Walk(n, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering {
 			if t, ok := node.(*ast.Text); ok {
 				buf.Write(t.Segment.Value(src))
