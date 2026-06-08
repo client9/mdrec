@@ -18,9 +18,9 @@ type Pair struct {
 
 // Section represents a parsed H2 section from a structured markdown document.
 type Section struct {
-	Name string  // text of the H2 heading
-	List []Pair  // key-value pairs; only set when a bullet list is the first element
-	Body string  // raw source: after the list (structured), or full content (free-form)
+	Name string // text of the H2 heading
+	List []Pair // key-value pairs; only set when a bullet list is the first element
+	Body string // raw source: after the list (structured), or full content (free-form)
 }
 
 // Doc represents a parsed markdown document.

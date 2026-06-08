@@ -35,7 +35,6 @@ func TestGetSubSection_notFound(t *testing.T) {
 
 // ── Section.String ───────────────────────────────────────────────────────────
 
-
 func TestSection_String_full(t *testing.T) {
 	s := Section{
 		Name: "birth",
