@@ -130,7 +130,7 @@ func TestParse_h1(t *testing.T) {
 
 func TestParse_sections(t *testing.T) {
 	doc := Parse([]byte(parseTestDoc))
-	want := []string{"birth", "death", "empty", "listonly", "nolist", "tags"}
+	want := []string{"birth", "death", "empty", "listonly", "nolist", "tags", "steps"}
 	if len(doc.Sections) != len(want) {
 		t.Fatalf("Sections len: got %d, want %d", len(doc.Sections), len(want))
 	}
@@ -212,6 +212,75 @@ func TestParse_tags(t *testing.T) {
 		if s.List[i].Name != want || s.List[i].Value != "" {
 			t.Errorf("List[%d]: got {%q %q}", i, s.List[i].Name, s.List[i].Value)
 		}
+	}
+}
+
+func TestParse_listTypes(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	cases := []struct {
+		idx  int
+		name string
+		want ListType
+	}{
+		{0, "birth", ListTypeKeyValue},
+		{1, "death", ListTypeKeyValue},
+		{2, "empty", ListTypeKeyValue}, // no list; zero value is fine
+		{3, "listonly", ListTypeKeyValue},
+		{4, "nolist", ListTypeKeyValue}, // no list; zero value is fine
+		{5, "tags", ListTypeUnordered},
+		{6, "steps", ListTypeOrdered},
+	}
+	for _, c := range cases {
+		s := doc.Sections[c.idx]
+		if s.Name != c.name {
+			t.Errorf("Sections[%d].Name: got %q, want %q", c.idx, s.Name, c.name)
+		}
+		if s.ListType != c.want {
+			t.Errorf("Sections[%d] (%s) ListType: got %d, want %d", c.idx, c.name, s.ListType, c.want)
+		}
+	}
+	if doc.ListType != ListTypeKeyValue {
+		t.Errorf("Doc.ListType: got %d, want ListTypeKeyValue", doc.ListType)
+	}
+}
+
+func TestParse_orderedList(t *testing.T) {
+	doc := Parse([]byte(parseTestDoc))
+	s := doc.Sections[6] // steps
+	if s.ListType != ListTypeOrdered {
+		t.Fatalf("ListType: got %d, want ListTypeOrdered", s.ListType)
+	}
+	if len(s.List) != 3 {
+		t.Fatalf("List len: got %d, want 3", len(s.List))
+	}
+	for i, want := range []string{"first", "second", "third"} {
+		if s.List[i].Name != want || s.List[i].Value != "" {
+			t.Errorf("List[%d]: got {%q %q}", i, s.List[i].Name, s.List[i].Value)
+		}
+	}
+}
+
+func TestSection_String_orderedList(t *testing.T) {
+	s := Section{
+		Name:     "steps",
+		ListType: ListTypeOrdered,
+		List:     []Pair{{Name: "first"}, {Name: "second"}, {Name: "third"}},
+	}
+	want := "## steps\n\n1. first\n2. second\n3. third"
+	if got := s.String(); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestSection_String_unorderedList(t *testing.T) {
+	s := Section{
+		Name:     "tags",
+		ListType: ListTypeUnordered,
+		List:     []Pair{{Name: "alpha"}, {Name: "beta"}},
+	}
+	want := "## tags\n\n- alpha\n- beta"
+	if got := s.String(); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -405,7 +474,7 @@ func TestDoc_String_footnotes(t *testing.T) {
 			{Name: "src", Value: "Parish register, 1847."},
 		},
 	}
-	want := "# Test\n\n[^1]: First footnote.\n\n[^src]: Parish register, 1847."
+	want := "# Test\n\n[^1]:\n    First footnote.\n\n[^src]:\n    Parish register, 1847."
 	if got := d.String(); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
@@ -496,4 +565,10 @@ just some text
 - alpha
 - beta
 - gamma
+
+## steps
+
+1. first
+2. second
+3. third
 `

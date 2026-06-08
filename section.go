@@ -1,6 +1,7 @@
 package mdrec
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/yuin/goldmark"
@@ -16,17 +17,28 @@ type Pair struct {
 	Value string
 }
 
+// ListType identifies the kind of list that begins a section or document preamble.
+type ListType int
+
+const (
+	ListTypeKeyValue  ListType = 0 // unordered list with **bold** keys (default)
+	ListTypeUnordered ListType = 1 // plain unordered list
+	ListTypeOrdered   ListType = 2 // plain ordered list
+)
+
 // Section represents a parsed H2 section from a structured markdown document.
 type Section struct {
-	Name string // text of the H2 heading
-	List []Pair // key-value pairs; only set when a bullet list is the first element
-	Body string // raw source: after the list (structured), or full content (free-form)
+	Name     string   // text of the H2 heading
+	ListType ListType // how List was encoded in the source
+	List     []Pair   // entries; only set when a list is the first element
+	Body     string   // raw source: after the list (structured), or full content (free-form)
 }
 
 // Doc represents a parsed markdown document.
 type Doc struct {
 	Name      string    // H1 heading text, empty if none
-	List      []Pair    // key-value pairs from the preamble (H1 section, structured mode)
+	ListType  ListType  // how the preamble List was encoded in the source
+	List      []Pair    // entries from the preamble (H1 section, structured mode)
 	Body      string    // free-form content from the preamble (H1 section)
 	Sections  []Section // H2 sections in document order
 	Footnotes []Pair    // footnote definitions: Name=label, Value=raw markdown content
@@ -62,7 +74,7 @@ func Parse(src []byte) Doc {
 		}
 		preamble = append(preamble, n)
 	}
-	result.List, result.Body = parseNodes(preamble, src)
+	result.ListType, result.List, result.Body = parseNodes(preamble, src)
 
 	// Parse each H2 section, stopping at FootnoteList.
 	for n != nil {
@@ -88,7 +100,7 @@ func Parse(src []byte) Doc {
 			}
 			content = append(content, n)
 		}
-		s.List, s.Body = parseNodes(content, src)
+		s.ListType, s.List, s.Body = parseNodes(content, src)
 		result.Sections = append(result.Sections, s)
 	}
 
@@ -96,14 +108,15 @@ func Parse(src []byte) Doc {
 }
 
 // parseNodes applies the first-element rule to a slice of block nodes:
-// if the first node is a list, parse it as key-value pairs and collect
-// the rest as Body; otherwise collect everything as Body.
-func parseNodes(nodes []ast.Node, src []byte) (list []Pair, body string) {
+// if the first node is a list, parse it as pairs and collect the rest as Body;
+// otherwise collect everything as Body.
+func parseNodes(nodes []ast.Node, src []byte) (listType ListType, list []Pair, body string) {
 	if len(nodes) == 0 {
 		return
 	}
 	start := 0
 	if l, ok := nodes[0].(*ast.List); ok {
+		listType = detectListType(l)
 		for item := l.FirstChild(); item != nil; item = item.NextSibling() {
 			if li, ok := item.(*ast.ListItem); ok {
 				list = append(list, parsePair(li, src))
@@ -117,6 +130,22 @@ func parseNodes(nodes []ast.Node, src []byte) (list []Pair, body string) {
 	}
 	body = strings.TrimSpace(strings.Join(parts, ""))
 	return
+}
+
+// detectListType determines whether a list node is ordered, a plain unordered
+// list, or a key-value unordered list (first item has a leading **bold** key).
+func detectListType(l *ast.List) ListType {
+	if l.Marker == '.' || l.Marker == ')' {
+		return ListTypeOrdered
+	}
+	if li, ok := l.FirstChild().(*ast.ListItem); ok {
+		if firstBlock := li.FirstChild(); firstBlock != nil {
+			if em, ok := firstBlock.FirstChild().(*ast.Emphasis); ok && em.Level == 2 {
+				return ListTypeKeyValue
+			}
+		}
+	}
+	return ListTypeUnordered
 }
 
 // extractFootnotes pulls footnote definitions out of a FootnoteList AST node.
@@ -139,6 +168,30 @@ func extractFootnotes(fl *extast.FootnoteList, src []byte) []Pair {
 	return pairs
 }
 
+// formatList renders a list of pairs as markdown lines according to the ListType.
+func formatList(lt ListType, list []Pair) string {
+	lines := make([]string, 0, len(list))
+	switch lt {
+	case ListTypeOrdered:
+		for i, p := range list {
+			lines = append(lines, fmt.Sprintf("%d. %s", i+1, p.Name))
+		}
+	case ListTypeUnordered:
+		for _, p := range list {
+			lines = append(lines, "- "+p.Name)
+		}
+	default: // ListTypeKeyValue
+		for _, p := range list {
+			if p.Value != "" {
+				lines = append(lines, "- **"+p.Name+"** "+p.Value)
+			} else {
+				lines = append(lines, "- "+p.Name)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // String renders the document as a full markdown document.
 func (d Doc) String() string {
 	var parts []string
@@ -146,15 +199,7 @@ func (d Doc) String() string {
 		parts = append(parts, "# "+d.Name)
 	}
 	if len(d.List) > 0 {
-		var lines []string
-		for _, p := range d.List {
-			if p.Value != "" {
-				lines = append(lines, "- **"+p.Name+"** "+p.Value)
-			} else {
-				lines = append(lines, "- "+p.Name)
-			}
-		}
-		parts = append(parts, strings.Join(lines, "\n"))
+		parts = append(parts, formatList(d.ListType, d.List))
 	}
 	if d.Body != "" {
 		parts = append(parts, d.Body)
@@ -163,7 +208,13 @@ func (d Doc) String() string {
 		parts = append(parts, s.String())
 	}
 	for _, p := range d.Footnotes {
-		parts = append(parts, "[^"+p.Name+"]: "+p.Value)
+		lines := strings.Split(strings.TrimSpace(p.Value), "\n")
+		for i, line := range lines {
+			if line != "" {
+				lines[i] = "    " + line
+			}
+		}
+		parts = append(parts, "[^"+p.Name+"]:\n"+strings.Join(lines, "\n"))
 	}
 	return strings.Join(parts, "\n\n")
 }
@@ -175,15 +226,7 @@ func (s Section) String() string {
 		parts = append(parts, "## "+s.Name)
 	}
 	if len(s.List) > 0 {
-		var lines []string
-		for _, p := range s.List {
-			if p.Value != "" {
-				lines = append(lines, "- **"+p.Name+"** "+p.Value)
-			} else {
-				lines = append(lines, "- "+p.Name)
-			}
-		}
-		parts = append(parts, strings.Join(lines, "\n"))
+		parts = append(parts, formatList(s.ListType, s.List))
 	}
 	if s.Body != "" {
 		parts = append(parts, s.Body)
