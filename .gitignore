@@ -26,9 +26,11 @@ go.work.sum
 
 # AI
 .claude/
+CLAUDE.md
 
 # generated
 cover.out
+cover.html
 coverage.out
 
 

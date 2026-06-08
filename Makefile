@@ -37,6 +37,6 @@ lint: ## lint and verify repo is already formatted
 	golangci-lint run .
 
 clean: ## remove any generated files
-	rm -f *.out
+	rm -f *.out cover.html
 
 
