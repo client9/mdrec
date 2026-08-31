@@ -314,6 +314,18 @@ func (d Doc) String() string {
 	return strings.Join(parts, "\n\n")
 }
 
+// MustString is String, but panics when Validate finds content the output
+// would not represent faithfully. The panic value is the error Validate
+// returned, wrapped, so a recovering caller can still match it with errors.Is.
+// Use it where invalid content is a programming error rather than input to
+// handle; use Validate plus String where it is not.
+func (d Doc) MustString() string {
+	if err := d.Validate(); err != nil {
+		panic(fmt.Errorf("mdrec: invalid Doc: %w", err))
+	}
+	return d.String()
+}
+
 // String renders the section back to markdown including the H2 heading.
 func (s Section) String() string {
 	var parts []string
@@ -327,6 +339,16 @@ func (s Section) String() string {
 		parts = append(parts, s.Body)
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// MustString is String, but panics when Validate finds content the output
+// would not represent faithfully. The panic value is the error Validate
+// returned, wrapped, so a recovering caller can still match it with errors.Is.
+func (s Section) MustString() string {
+	if err := s.Validate(); err != nil {
+		panic(fmt.Errorf("mdrec: invalid Section: %w", err))
+	}
+	return s.String()
 }
 
 // GetSubSection finds the H2 section with the given name (case-insensitive) and

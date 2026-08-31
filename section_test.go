@@ -1044,3 +1044,45 @@ func TestValidate_errorNamesField(t *testing.T) {
 		t.Errorf("got %q, want %q", err.Error(), want)
 	}
 }
+
+func TestMustString_valid(t *testing.T) {
+	d := Parse([]byte(parseTestDoc))
+	if got := d.MustString(); got != d.String() {
+		t.Errorf("Doc.MustString differs from Doc.String")
+	}
+	s := d.Sections[0]
+	if got := s.MustString(); got != s.String() {
+		t.Errorf("Section.MustString differs from Section.String")
+	}
+}
+
+func TestMustString_panics(t *testing.T) {
+	cases := []struct {
+		name string
+		call func() string
+		want error
+	}{
+		{"doc", Doc{Body: "- a\n- b"}.MustString, ErrBodyList},
+		{"section", Section{Name: "s", Body: "text\n\n## other"}.MustString, ErrBodyHeading},
+	}
+	for _, c := range cases {
+		func() {
+			defer func() {
+				r := recover()
+				if r == nil {
+					t.Errorf("%s: did not panic", c.name)
+					return
+				}
+				err, ok := r.(error)
+				if !ok {
+					t.Errorf("%s: panic value %v is not an error", c.name, r)
+					return
+				}
+				if !errors.Is(err, c.want) {
+					t.Errorf("%s: panicked with %v, want %v", c.name, err, c.want)
+				}
+			}()
+			c.call()
+		}()
+	}
+}

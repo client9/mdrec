@@ -123,6 +123,11 @@ is how you find out first. Its errors wrap the sentinels above, so
 `errors.Is(err, mdrec.ErrBodyList)` works, and they are joined — one error per
 problem, each naming its field.
 
+`MustString` combines the two: it validates, panics with that error when the
+content is invalid, and otherwise returns `String`. Use it where invalid
+content means a bug in the calling code; use `Validate` plus `String` where the
+content comes from somewhere you do not control.
+
 ### Footnotes
 
 Footnote definitions (`[^label]: content`) are extracted into `Doc.Footnotes` and never appear in any section body. Inline references (`[^label]`) remain in body text as-is.
@@ -166,6 +171,9 @@ fmt.Println(doc.String())
 if err := doc.Validate(); err != nil {
     log.Print(err)
 }
+
+// Or serialize and panic on such content, where it is a programming error
+fmt.Println(doc.MustString())
 ```
 
 ### H3 subsections
