@@ -21,9 +21,10 @@ type Pair struct {
 type ListType int
 
 const (
-	ListTypeKeyValue  ListType = 0 // unordered list with **bold** keys (default)
-	ListTypeUnordered ListType = 1 // plain unordered list
-	ListTypeOrdered   ListType = 2 // plain ordered list
+	ListTypeKeyValue   ListType = 0 // unordered list with **bold** keys (default)
+	ListTypeUnordered  ListType = 1 // plain unordered list
+	ListTypeOrdered    ListType = 2 // plain ordered list
+	ListTypeSubsection ListType = 3 // H3 headings as keys (GetSubSection)
 )
 
 // Section represents a parsed H2 section from a structured markdown document.
@@ -180,6 +181,14 @@ func formatList(lt ListType, list []Pair) string {
 		for _, p := range list {
 			lines = append(lines, "- "+p.Name)
 		}
+	case ListTypeSubsection:
+		for _, p := range list {
+			lines = append(lines, "### "+p.Name)
+			if p.Value != "" {
+				lines = append(lines, p.Value)
+			}
+		}
+		return strings.Join(lines, "\n\n")
 	default: // ListTypeKeyValue
 		for _, p := range list {
 			if p.Value != "" {
@@ -247,7 +256,8 @@ func GetSubSection(src []byte, name string) Section {
 	}
 
 	result := Section{
-		Name: strings.TrimSpace(nodeInlineText(h2, src)),
+		Name:     strings.TrimSpace(nodeInlineText(h2, src)),
+		ListType: ListTypeSubsection,
 	}
 
 	var h3 *ast.Heading

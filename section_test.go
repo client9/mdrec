@@ -33,6 +33,60 @@ func TestGetSubSection_notFound(t *testing.T) {
 	}
 }
 
+func TestGetSubSection_listType(t *testing.T) {
+	s := GetSubSection([]byte(subsectionTestDoc), "notes")
+	if s.ListType != ListTypeSubsection {
+		t.Errorf("ListType: got %d, want ListTypeSubsection (%d)", s.ListType, ListTypeSubsection)
+	}
+}
+
+func TestSection_String_subsection(t *testing.T) {
+	s := Section{
+		Name:     "notes",
+		ListType: ListTypeSubsection,
+		List: []Pair{
+			{Name: "source", Value: "Parish register of Neville, Ohio."},
+			{Name: "commentary", Value: "He was the eldest son."},
+		},
+	}
+	want := "## notes\n\n### source\n\nParish register of Neville, Ohio.\n\n### commentary\n\nHe was the eldest son."
+	if got := s.String(); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestSection_String_subsectionEmptyValue(t *testing.T) {
+	s := Section{
+		Name:     "notes",
+		ListType: ListTypeSubsection,
+		List:     []Pair{{Name: "empty"}},
+	}
+	want := "## notes\n\n### empty"
+	if got := s.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestGetSubSection_roundtrip(t *testing.T) {
+	orig := GetSubSection([]byte(subsectionTestDoc), "notes")
+	out := orig.String()
+	s := GetSubSection([]byte(out), "notes")
+	if s.Name != orig.Name {
+		t.Errorf("Name: got %q, want %q", s.Name, orig.Name)
+	}
+	if s.ListType != orig.ListType {
+		t.Errorf("ListType: got %d, want %d", s.ListType, orig.ListType)
+	}
+	if len(s.List) != len(orig.List) {
+		t.Fatalf("List len: got %d, want %d", len(s.List), len(orig.List))
+	}
+	for i := range orig.List {
+		if s.List[i] != orig.List[i] {
+			t.Errorf("List[%d]: got %+v, want %+v", i, s.List[i], orig.List[i])
+		}
+	}
+}
+
 // ── Section.String ───────────────────────────────────────────────────────────
 
 func TestSection_String_full(t *testing.T) {
