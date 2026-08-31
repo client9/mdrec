@@ -1,6 +1,8 @@
 package mdrec
 
 import (
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -116,11 +118,11 @@ func TestSection_String_listOnly(t *testing.T) {
 	}
 }
 
-func TestSection_String_noValuePairs(t *testing.T) {
+func TestSection_String_keylessPairs(t *testing.T) {
 	s := Section{
 		List: []Pair{
-			{Name: "alpha"},
-			{Name: "beta"},
+			{Value: "alpha"},
+			{Value: "beta"},
 		},
 	}
 	want := "- alpha\n- beta"
@@ -262,8 +264,9 @@ func TestParse_tags(t *testing.T) {
 	if len(s.List) != 3 {
 		t.Fatalf("List len: got %d, want 3", len(s.List))
 	}
+	// Items with no bold key are keyless: the content is the value.
 	for i, want := range []string{"alpha", "beta", "gamma"} {
-		if s.List[i].Name != want || s.List[i].Value != "" {
+		if s.List[i].Name != "" || s.List[i].Value != want {
 			t.Errorf("List[%d]: got {%q %q}", i, s.List[i].Name, s.List[i].Value)
 		}
 	}
@@ -308,7 +311,7 @@ func TestParse_orderedList(t *testing.T) {
 		t.Fatalf("List len: got %d, want 3", len(s.List))
 	}
 	for i, want := range []string{"first", "second", "third"} {
-		if s.List[i].Name != want || s.List[i].Value != "" {
+		if s.List[i].Name != "" || s.List[i].Value != want {
 			t.Errorf("List[%d]: got {%q %q}", i, s.List[i].Name, s.List[i].Value)
 		}
 	}
@@ -318,7 +321,7 @@ func TestSection_String_orderedList(t *testing.T) {
 	s := Section{
 		Name:     "steps",
 		ListType: ListTypeOrdered,
-		List:     []Pair{{Name: "first"}, {Name: "second"}, {Name: "third"}},
+		List:     []Pair{{Value: "first"}, {Value: "second"}, {Value: "third"}},
 	}
 	want := "## steps\n\n1. first\n2. second\n3. third"
 	if got := s.String(); got != want {
@@ -330,7 +333,7 @@ func TestSection_String_unorderedList(t *testing.T) {
 	s := Section{
 		Name:     "tags",
 		ListType: ListTypeUnordered,
-		List:     []Pair{{Name: "alpha"}, {Name: "beta"}},
+		List:     []Pair{{Value: "alpha"}, {Value: "beta"}},
 	}
 	want := "## tags\n\n- alpha\n- beta"
 	if got := s.String(); got != want {
@@ -427,10 +430,10 @@ func TestDoc_String_full(t *testing.T) {
 	}
 }
 
-func TestDoc_String_noValuePreamblePair(t *testing.T) {
+func TestDoc_String_keylessPreamblePair(t *testing.T) {
 	d := Doc{
 		Name: "Tags",
-		List: []Pair{{Name: "alpha"}, {Name: "beta"}},
+		List: []Pair{{Value: "alpha"}, {Value: "beta"}},
 	}
 	want := "# Tags\n\n- alpha\n- beta"
 	if got := d.String(); got != want {
@@ -735,8 +738,9 @@ func TestGetSubSection_footnoteNotInValue(t *testing.T) {
 	}
 }
 
-// goldmark v2 resolves backslash escapes and entity references at parse time,
-// so inline text reaches Pair.Name/Value decoded rather than raw.
+// Names are plain text: goldmark v2 resolves backslash escapes and entity
+// references at parse time, so a name arrives decoded. Values are raw
+// markdown and keep their source bytes.
 func TestParse_escapedKey(t *testing.T) {
 	doc := Parse([]byte("## s\n\n- **a\\*b** v1\n- **plain** x\\*y\n"))
 	list := doc.Sections[0].List
@@ -746,7 +750,297 @@ func TestParse_escapedKey(t *testing.T) {
 	if list[0].Name != "a*b" {
 		t.Errorf("List[0].Name: got %q, want %q", list[0].Name, "a*b")
 	}
-	if list[1].Value != "x*y" {
-		t.Errorf("List[1].Value: got %q, want %q", list[1].Value, "x*y")
+	if list[1].Value != `x\*y` {
+		t.Errorf("List[1].Value: got %q, want %q", list[1].Value, `x\*y`)
+	}
+}
+
+// ── plain-text names, raw markdown values ────────────────────────────────────
+
+func TestParse_valueKeepsRawMarkdown(t *testing.T) {
+	src := "## s\n\n- **k** some *emph*, `code`, and [docs](http://x.com)\n"
+	doc := Parse([]byte(src))
+	p := doc.Sections[0].List[0]
+	if p.Name != "k" {
+		t.Errorf("Name: got %q, want %q", p.Name, "k")
+	}
+	want := "some *emph*, `code`, and [docs](http://x.com)"
+	if p.Value != want {
+		t.Errorf("Value: got %q, want %q", p.Value, want)
+	}
+}
+
+func TestParse_keylessItemKeepsRawMarkdown(t *testing.T) {
+	doc := Parse([]byte("## s\n\n- alpha\n- see [docs](http://x.com)\n"))
+	list := doc.Sections[0].List
+	if len(list) != 2 {
+		t.Fatalf("List len: got %d, want 2", len(list))
+	}
+	for i, want := range []string{"alpha", "see [docs](http://x.com)"} {
+		if list[i].Name != "" || list[i].Value != want {
+			t.Errorf("List[%d]: got {%q %q}, want {%q %q}", i, list[i].Name, list[i].Value, "", want)
+		}
+	}
+}
+
+func TestString_valueNotEscaped(t *testing.T) {
+	s := Section{Name: "s", List: []Pair{{Name: "k", Value: "*emph* and [docs](http://x.com)"}}}
+	want := "## s\n\n- **k** *emph* and [docs](http://x.com)"
+	if got := s.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A bullet whose raw value opens with bold text is indistinguishable from a
+// keyed entry: the format's first-element rule reads it back as a key.
+func TestString_keylessValueLeadingBoldIsAmbiguous(t *testing.T) {
+	s := Section{Name: "s", ListType: ListTypeUnordered, List: []Pair{{Value: "**bold** start"}}}
+	back := Parse([]byte(s.String())).Sections[0].List[0]
+	if back.Name != "bold" || back.Value != "start" {
+		t.Errorf("got {%q %q}, want {%q %q}", back.Name, back.Value, "bold", "start")
+	}
+}
+
+func TestString_escapesNames(t *testing.T) {
+	names := []string{
+		"a*b", "C & D_e", "x [1]", "under_score", `back\slash`,
+		"code`tick", "trailing #", "#", "<html>", "&amp;", "1 < 2",
+	}
+	for _, name := range names {
+		d := Doc{
+			Name:     name,
+			Sections: []Section{{Name: name, List: []Pair{{Name: name, Value: "v"}}}},
+		}
+		got := Parse([]byte(d.String()))
+		if got.Name != name {
+			t.Errorf("Doc.Name: got %q, want %q (rendered %q)", got.Name, name, d.String())
+		}
+		if len(got.Sections) != 1 {
+			t.Fatalf("Sections len: got %d, want 1 (rendered %q)", len(got.Sections), d.String())
+		}
+		if got.Sections[0].Name != name {
+			t.Errorf("Section.Name: got %q, want %q (rendered %q)", got.Sections[0].Name, name, d.String())
+		}
+		if len(got.Sections[0].List) != 1 || got.Sections[0].List[0].Name != name {
+			t.Errorf("Pair.Name: got %+v, want %q (rendered %q)", got.Sections[0].List, name, d.String())
+		}
+	}
+}
+
+func TestString_escapesFootnoteLabel(t *testing.T) {
+	d := Doc{Footnotes: []Pair{{Name: "a]b", Value: "note."}}}
+	got := Parse([]byte(d.String()))
+	if len(got.Footnotes) != 1 || got.Footnotes[0].Name != "a]b" {
+		t.Errorf("Footnotes: got %+v, want label %q (rendered %q)", got.Footnotes, "a]b", d.String())
+	}
+}
+
+func TestParse_multiLineValueRoundtrip(t *testing.T) {
+	doc := Parse([]byte("## s\n\n- **note** first line\n  second line\n"))
+	p := doc.Sections[0].List[0]
+	if p.Value != "first line\nsecond line" {
+		t.Fatalf("Value: got %q", p.Value)
+	}
+	back := Parse([]byte(doc.String())).Sections[0].List[0]
+	if back != p {
+		t.Errorf("roundtrip: got %+v, want %+v (rendered %q)", back, p, doc.String())
+	}
+}
+
+func TestParse_nestedListInValueRoundtrip(t *testing.T) {
+	doc := Parse([]byte("## s\n\n- **k** v\n\n  - nested one\n  - nested two\n"))
+	p := doc.Sections[0].List[0]
+	if p.Value != "v\n\n- nested one\n- nested two" {
+		t.Fatalf("Value: got %q", p.Value)
+	}
+	back := Parse([]byte(doc.String())).Sections[0].List[0]
+	if back != p {
+		t.Errorf("roundtrip: got %+v, want %+v (rendered %q)", back, p, doc.String())
+	}
+}
+
+// ── Body is raw markdown ─────────────────────────────────────────────────────
+
+func TestParse_bodyKeepsListsAndBlankLines(t *testing.T) {
+	doc := Parse([]byte("## s\n\n- **k** v\n\ntext\n\n- a\n- b\n\nend\n"))
+	want := "text\n\n- a\n- b\n\nend"
+	if got := doc.Sections[0].Body; got != want {
+		t.Errorf("Body: got %q, want %q", got, want)
+	}
+}
+
+func TestParse_bodyKeepsCodeFences(t *testing.T) {
+	doc := Parse([]byte("## s\n\n```go\nx := 1\n```\n\ndone\n"))
+	want := "```go\nx := 1\n```\n\ndone"
+	if got := doc.Sections[0].Body; got != want {
+		t.Errorf("Body: got %q, want %q", got, want)
+	}
+}
+
+func TestParse_bodyKeepsIndentAndQuoteMarkers(t *testing.T) {
+	doc := Parse([]byte("## s\n\ntext\n\n    y := 2\n\n> quoted\n> more\n"))
+	want := "text\n\n    y := 2\n\n> quoted\n> more"
+	if got := doc.Sections[0].Body; got != want {
+		t.Errorf("Body: got %q, want %q", got, want)
+	}
+}
+
+func TestParse_bodyRoundtrip(t *testing.T) {
+	src := "## s\n\n- **k** v\n\ntext\n\n- a\n- b\n\n```go\nx := 1\n```\n\n> quoted\n"
+	doc := Parse([]byte(src))
+	back := Parse([]byte(doc.String()))
+	if back.Sections[0].Body != doc.Sections[0].Body {
+		t.Errorf("Body roundtrip: got %q, want %q", back.Sections[0].Body, doc.Sections[0].Body)
+	}
+}
+
+func TestParse_bodyKeepsH3Markers(t *testing.T) {
+	doc := Parse([]byte("## s\n\ntext\n\n### sub\n\nmore\n"))
+	want := "text\n\n### sub\n\nmore"
+	if got := doc.Sections[0].Body; got != want {
+		t.Errorf("Body: got %q, want %q", got, want)
+	}
+}
+
+func TestParse_fencedCodeInValueRoundtrip(t *testing.T) {
+	src := "## s\n\n- **k** v\n\n  ```go\n  x := 1\n  ```\n\n- **k2** w\n"
+	doc := Parse([]byte(src))
+	p := doc.Sections[0].List[0]
+	if p.Value != "v\n\n```go\nx := 1\n```" {
+		t.Fatalf("Value: got %q", p.Value)
+	}
+	back := Parse([]byte(doc.String())).Sections[0].List
+	if len(back) != 2 || back[0] != p || back[1].Value != "w" {
+		t.Errorf("roundtrip: got %+v, want %+v (rendered %q)", back, doc.Sections[0].List, doc.String())
+	}
+}
+
+func TestParse_footnoteMultiBlockRoundtrip(t *testing.T) {
+	// A definition's continuation indent belongs to the format, not the value,
+	// so it must be stripped or it compounds on every round trip.
+	for _, want := range []string{"one\n\ntwo", "- x\n- y"} {
+		d := Doc{Footnotes: []Pair{{Name: "a", Value: want}}}
+		got := Parse([]byte(d.String()))
+		if len(got.Footnotes) != 1 || got.Footnotes[0].Value != want {
+			t.Errorf("Footnotes: got %+v, want value %q (rendered %q)", got.Footnotes, want, d.String())
+		}
+	}
+}
+
+func TestGetSubSection_deepHeadingStaysInValue(t *testing.T) {
+	// H1/H2 end the section and H3 starts the next subsection, but an H4 is
+	// part of the value it appears in.
+	src := "## notes\n\n### a\n\ntext\n\n#### deeper\n\nmore\n"
+	s := GetSubSection([]byte(src), "notes")
+	if len(s.List) != 1 {
+		t.Fatalf("List len: got %d, want 1", len(s.List))
+	}
+	want := "text\n\n#### deeper\n\nmore"
+	if s.List[0].Value != want {
+		t.Errorf("Value: got %q, want %q", s.List[0].Value, want)
+	}
+}
+
+// ── Validate ─────────────────────────────────────────────────────────────────
+
+func TestValidate_clean(t *testing.T) {
+	for _, src := range []string{parseTestDoc, footnoteTestDoc, subsectionTestDoc, codeBlockTestDoc} {
+		if err := Parse([]byte(src)).Validate(); err != nil {
+			t.Errorf("Parse(%.20q...).Validate(): got %v, want nil", src, err)
+		}
+	}
+	if err := GetSubSection([]byte(subsectionTestDoc), "notes").Validate(); err != nil {
+		t.Errorf("GetSubSection.Validate(): got %v, want nil", err)
+	}
+}
+
+func TestValidate_rules(t *testing.T) {
+	cases := []struct {
+		name string
+		doc  Doc
+		want error
+	}{
+		{"doc name newline", Doc{Name: "a\nb"}, ErrNameNewline},
+		{"section name newline", Doc{Sections: []Section{{Name: "a\nb"}}}, ErrNameNewline},
+		{"pair name newline", Doc{List: []Pair{{Name: "a\nb", Value: "v"}}}, ErrNameNewline},
+		{"footnote label newline", Doc{Footnotes: []Pair{{Name: "a\nb", Value: "x"}}}, ErrNameNewline},
+		{"keyless bold", Doc{ListType: ListTypeUnordered, List: []Pair{{Value: "**bold** start"}}}, ErrKeylessBold},
+		{"keyless bold, ordered", Doc{ListType: ListTypeOrdered, List: []Pair{{Value: "**bold** start"}}}, ErrKeylessBold},
+		{"key-value without key", Doc{List: []Pair{{Value: "plain"}}}, ErrMissingKey},
+		{"unordered with key", Doc{ListType: ListTypeUnordered, List: []Pair{{Name: "k", Value: "v"}}}, ErrUnexpectedKey},
+		{"body starts with list", Doc{Body: "- a\n- b"}, ErrBodyList},
+		{"body after list starts with list", Doc{List: []Pair{{Name: "k", Value: "v"}}, Body: "- a"}, ErrBodyList},
+		{"body h2", Doc{Body: "text\n\n## other"}, ErrBodyHeading},
+		{"body h1", Doc{Body: "text\n\n# top"}, ErrBodyHeading},
+		{"section body h2", Doc{Sections: []Section{{Name: "s", Body: "text\n\n## other"}}}, ErrBodyHeading},
+		{"subsection h3", Doc{Sections: []Section{{Name: "s", ListType: ListTypeSubsection, List: []Pair{{Name: "a", Value: "### x"}}}}}, ErrSubsectionHeading},
+		{"subsection h2", Doc{Sections: []Section{{Name: "s", ListType: ListTypeSubsection, List: []Pair{{Name: "a", Value: "## x"}}}}}, ErrSubsectionHeading},
+	}
+	for _, c := range cases {
+		err := c.doc.Validate()
+		if err == nil {
+			t.Errorf("%s: got nil, want %v", c.name, c.want)
+			continue
+		}
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, err, c.want)
+		}
+	}
+}
+
+// Content that is legal even though it looks risky.
+func TestValidate_allowed(t *testing.T) {
+	cases := []struct {
+		name string
+		doc  Doc
+	}{
+		{"trimmed name", Doc{Name: "  spaced  ", Sections: []Section{{Name: " s "}}}},
+		{"multi-line value", Doc{List: []Pair{{Name: "k", Value: "a\nb"}}}},
+		{"keyless multi-line value", Doc{ListType: ListTypeUnordered, List: []Pair{{Value: "a\n- b"}}}},
+		{"keyless entry after a keyed one", Doc{List: []Pair{{Name: "k", Value: "v"}, {Value: "tag"}}}},
+		{"body h3", Doc{Body: "text\n\n### sub"}},
+		{"body list not first", Doc{Body: "text\n\n- a\n- b"}},
+		{"subsection h4", Doc{Sections: []Section{{Name: "s", ListType: ListTypeSubsection, List: []Pair{{Name: "a", Value: "#### x"}}}}}},
+		{"heading inside a list item", Doc{Body: "text\n\n- item\n\n  ## nested"}},
+		{"ordered list with keys", Doc{ListType: ListTypeOrdered, List: []Pair{{Name: "k", Value: "v"}}}},
+	}
+	for _, c := range cases {
+		if err := c.doc.Validate(); err != nil {
+			t.Errorf("%s: got %v, want nil", c.name, err)
+		}
+	}
+}
+
+// Every rule Validate reports must correspond to a real round-trip failure,
+// and everything it passes must round-trip.
+func TestValidate_agreesWithRoundtrip(t *testing.T) {
+	docs := []Doc{
+		Parse([]byte(parseTestDoc)),
+		Parse([]byte(footnoteTestDoc)),
+		{Name: "n", List: []Pair{{Name: "k", Value: "a\nb"}}, Body: "text\n\n### sub"},
+		{ListType: ListTypeUnordered, List: []Pair{{Value: "a\n- b"}, {Value: "plain"}}},
+		{ListType: ListTypeOrdered, List: []Pair{{Value: "first"}, {Value: "second"}}},
+		{Sections: []Section{{Name: "s", List: []Pair{{Name: "k", Value: "```go\nx := 1\n```"}}}}},
+	}
+	for _, d := range docs {
+		if err := d.Validate(); err != nil {
+			t.Errorf("Validate: got %v, want nil for %+v", err, d)
+			continue
+		}
+		if got := Parse([]byte(d.String())); !reflect.DeepEqual(got, d) {
+			t.Errorf("roundtrip of valid doc:\n got  %+v\n want %+v\n from %q", got, d, d.String())
+		}
+	}
+}
+
+func TestValidate_errorNamesField(t *testing.T) {
+	d := Doc{Sections: []Section{{Name: "birth"}, {Name: "death", Body: "text\n\n## other"}}}
+	err := d.Validate()
+	if err == nil {
+		t.Fatal("got nil error")
+	}
+	want := `Sections[1] "death": Body: ` + ErrBodyHeading.Error()
+	if err.Error() != want {
+		t.Errorf("got %q, want %q", err.Error(), want)
 	}
 }
