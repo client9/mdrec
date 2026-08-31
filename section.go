@@ -4,12 +4,16 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
-	extast "github.com/yuin/goldmark/extension/ast"
-	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/v2/ast"
+	"github.com/yuin/goldmark/v2/extension"
+	extast "github.com/yuin/goldmark/v2/extension/ast"
+	"github.com/yuin/goldmark/v2/parser"
 )
+
+// mdParser is the shared goldmark parser used by Parse and GetSubSection.
+// goldmark v2 parsers are stateless and safe for concurrent use, so it is
+// built once rather than per call.
+var mdParser = parser.New(parser.WithExtensions(extension.FootnoteParser))
 
 // Pair holds a key-value entry. Value may be multiline.
 type Pair struct {
@@ -50,8 +54,7 @@ type Doc struct {
 // Doc.List and Doc.Body using the same rule as H2 sections. Each H2 becomes a
 // Section in Doc.Sections.
 func Parse(src []byte) Doc {
-	reader := text.NewReader(src)
-	astDoc := goldmark.New(goldmark.WithExtensions(extension.Footnote)).Parser().Parse(reader)
+	astDoc := mdParser.Parse(src)
 
 	var result Doc
 	n := astDoc.FirstChild()
@@ -70,18 +73,22 @@ func Parse(src []byte) Doc {
 		if h, ok := n.(*ast.Heading); ok && h.Level <= 2 {
 			break
 		}
-		if _, ok := n.(*extast.FootnoteList); ok {
-			break
+		if fn, ok := n.(*extast.FootnoteDefinition); ok {
+			result.Footnotes = append(result.Footnotes, footnotePair(fn, src))
+			continue
 		}
 		preamble = append(preamble, n)
 	}
 	result.ListType, result.List, result.Body = parseNodes(preamble, src)
 
-	// Parse each H2 section, stopping at FootnoteList.
+	// Parse each H2 section. In goldmark v2 footnote definitions are left in
+	// place rather than hoisted into a trailing list, so they may appear
+	// anywhere and are collected and skipped wherever they occur.
 	for n != nil {
-		if fl, ok := n.(*extast.FootnoteList); ok {
-			result.Footnotes = extractFootnotes(fl, src)
-			break
+		if fn, ok := n.(*extast.FootnoteDefinition); ok {
+			result.Footnotes = append(result.Footnotes, footnotePair(fn, src))
+			n = n.NextSibling()
+			continue
 		}
 		h, ok := n.(*ast.Heading)
 		if !ok || h.Level != 2 {
@@ -96,8 +103,9 @@ func Parse(src []byte) Doc {
 			if hh, ok := n.(*ast.Heading); ok && hh.Level <= 2 {
 				break
 			}
-			if _, ok := n.(*extast.FootnoteList); ok {
-				break
+			if fn, ok := n.(*extast.FootnoteDefinition); ok {
+				result.Footnotes = append(result.Footnotes, footnotePair(fn, src))
+				continue
 			}
 			content = append(content, n)
 		}
@@ -141,7 +149,7 @@ func detectListType(l *ast.List) ListType {
 	}
 	if li, ok := l.FirstChild().(*ast.ListItem); ok {
 		if firstBlock := li.FirstChild(); firstBlock != nil {
-			if em, ok := firstBlock.FirstChild().(*ast.Emphasis); ok && em.Level == 2 {
+			if _, ok := firstBlock.FirstChild().(*ast.Strong); ok {
 				return ListTypeKeyValue
 			}
 		}
@@ -149,24 +157,16 @@ func detectListType(l *ast.List) ListType {
 	return ListTypeUnordered
 }
 
-// extractFootnotes pulls footnote definitions out of a FootnoteList AST node.
-func extractFootnotes(fl *extast.FootnoteList, src []byte) []Pair {
-	var pairs []Pair
-	for n := fl.FirstChild(); n != nil; n = n.NextSibling() {
-		fn, ok := n.(*extast.Footnote)
-		if !ok {
-			continue
-		}
-		var parts []string
-		for child := fn.FirstChild(); child != nil; child = child.NextSibling() {
-			parts = append(parts, blockSource(child, src))
-		}
-		pairs = append(pairs, Pair{
-			Name:  string(fn.Ref),
-			Value: strings.TrimSpace(strings.Join(parts, "")),
-		})
+// footnotePair builds a Pair from a single footnote definition node.
+func footnotePair(fn *extast.FootnoteDefinition, src []byte) Pair {
+	var parts []string
+	for child := fn.FirstChild(); child != nil; child = child.NextSibling() {
+		parts = append(parts, blockSource(child, src))
 	}
-	return pairs
+	return Pair{
+		Name:  fn.Label.Value(src),
+		Value: strings.TrimSpace(strings.Join(parts, "")),
+	}
 }
 
 // formatList renders a list of pairs as markdown lines according to the ListType.
@@ -247,8 +247,7 @@ func (s Section) String() string {
 // parses it using H3 headings as keys. Each H3 becomes a Pair whose Value is
 // the raw markdown source between that H3 and the next heading.
 func GetSubSection(src []byte, name string) Section {
-	reader := text.NewReader(src)
-	doc := goldmark.New(goldmark.WithExtensions(extension.Footnote)).Parser().Parse(reader)
+	doc := mdParser.Parse(src)
 
 	h2 := findH2(doc, src, name)
 	if h2 == nil {
@@ -291,6 +290,9 @@ func collectSubPair(h3 *ast.Heading, end ast.Node, src []byte) Pair {
 		if _, ok := n.(*ast.Heading); ok {
 			break
 		}
+		if _, ok := n.(*extast.FootnoteDefinition); ok {
+			continue
+		}
 		parts = append(parts, blockSource(n, src))
 	}
 	return Pair{Name: name, Value: strings.TrimSpace(strings.Join(parts, ""))}
@@ -319,11 +321,11 @@ func parsePair(li *ast.ListItem, src []byte) Pair {
 	if firstInline == nil {
 		return Pair{Name: strings.TrimSpace(nodeInlineText(firstBlock, src))}
 	}
-	em, ok := firstInline.(*ast.Emphasis)
-	if !ok || em.Level != 2 {
+	strong, ok := firstInline.(*ast.Strong)
+	if !ok {
 		return Pair{Name: strings.TrimSpace(nodeInlineText(li, src))}
 	}
-	name := strings.TrimSpace(nodeInlineText(em, src))
+	name := strings.TrimSpace(nodeInlineText(strong, src))
 	var parts []string
 	if rest := strings.TrimSpace(nodeInlineTextFrom(firstInline.NextSibling(), src)); rest != "" {
 		parts = append(parts, rest)
@@ -342,7 +344,7 @@ func nodeInlineText(n ast.Node, src []byte) string {
 	_ = ast.Walk(n, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering {
 			if t, ok := node.(*ast.Text); ok {
-				buf.Write(t.Segment.Value(src))
+				buf.WriteString(t.Value.Value(src))
 			}
 		}
 		return ast.WalkContinue, nil
@@ -359,16 +361,27 @@ func nodeInlineTextFrom(n ast.Node, src []byte) string {
 	return buf.String()
 }
 
-// blockSource returns the raw source bytes for a block node via its line segments.
+// blockSource returns the raw source text for a block node.
+//
+// Most block nodes expose their raw source through BlockNode.Source(), which
+// holds the segments that are fed to the inline parser. Nodes whose content is
+// never parsed as inline elements -- code blocks and HTML blocks -- leave
+// Source() empty and keep their content in a text.Lines Value instead, so they
+// must be read explicitly or their content is silently dropped from Body.
 func blockSource(n ast.Node, src []byte) string {
-	lines := n.Lines()
-	if lines == nil || lines.Len() == 0 {
+	switch b := n.(type) {
+	case *ast.CodeBlock:
+		return b.Value.Str(src)
+	case *ast.HTMLBlock:
+		return b.Value.Str(src)
+	}
+	b, ok := n.(ast.BlockNode)
+	if !ok {
 		return ""
 	}
 	var buf strings.Builder
-	for i := 0; i < lines.Len(); i++ {
-		seg := lines.At(i)
-		buf.Write(seg.Value(src))
+	for _, seg := range b.Source() {
+		buf.Write(seg.Bytes(src))
 	}
 	return buf.String()
 }

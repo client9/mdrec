@@ -626,3 +626,127 @@ just some text
 2. second
 3. third
 `
+
+// ── code / HTML blocks in body ───────────────────────────────────────────────
+
+// codeBlockTestDoc exercises block types whose content is NOT stored in
+// BlockNode.Source(): fenced code, indented code, and HTML blocks.
+const codeBlockTestDoc = "## code\n" +
+	"\n" +
+	"- **lang** go\n" +
+	"\n" +
+	"Example:\n" +
+	"\n" +
+	"```go\n" +
+	"x := 1\n" +
+	"```\n" +
+	"\n" +
+	"Indented:\n" +
+	"\n" +
+	"    y := 2\n" +
+	"\n" +
+	"<div class=\"note\">raw html</div>\n" +
+	"\n" +
+	"Done.\n"
+
+func TestParse_fencedCodeBlockInBody(t *testing.T) {
+	doc := Parse([]byte(codeBlockTestDoc))
+	if len(doc.Sections) != 1 {
+		t.Fatalf("Sections len: got %d, want 1", len(doc.Sections))
+	}
+	body := doc.Sections[0].Body
+	if !strings.Contains(body, "x := 1") {
+		t.Errorf("fenced code block content missing from Body: %q", body)
+	}
+}
+
+func TestParse_indentedCodeBlockInBody(t *testing.T) {
+	doc := Parse([]byte(codeBlockTestDoc))
+	body := doc.Sections[0].Body
+	if !strings.Contains(body, "y := 2") {
+		t.Errorf("indented code block content missing from Body: %q", body)
+	}
+}
+
+func TestParse_htmlBlockInBody(t *testing.T) {
+	doc := Parse([]byte(codeBlockTestDoc))
+	body := doc.Sections[0].Body
+	if !strings.Contains(body, "raw html") {
+		t.Errorf("html block content missing from Body: %q", body)
+	}
+}
+
+func TestParse_codeBlockBodySurroundingText(t *testing.T) {
+	doc := Parse([]byte(codeBlockTestDoc))
+	body := doc.Sections[0].Body
+	for _, want := range []string{"Example:", "Indented:", "Done."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Body missing %q: %q", want, body)
+		}
+	}
+}
+
+// ── goldmark v2 footnote placement / decoding ────────────────────────────────
+
+// In goldmark v2 footnote definitions are left where they appear in the source
+// rather than being hoisted into a trailing list, so section scanning must
+// collect and skip them wherever they occur instead of stopping at them.
+func TestParse_footnoteMidDocument(t *testing.T) {
+	src := "# T\n\n## one\n\nText one.[^a]\n\n[^a]: Mid-document note.\n\n" +
+		"## two\n\nText two.[^b]\n\n[^b]: Trailing note.\n"
+	doc := Parse([]byte(src))
+
+	// A definition between two H2s must not terminate section scanning.
+	if len(doc.Sections) != 2 {
+		t.Fatalf("Sections len: got %d, want 2", len(doc.Sections))
+	}
+	if doc.Sections[0].Name != "one" || doc.Sections[1].Name != "two" {
+		t.Errorf("Sections: got %q, %q", doc.Sections[0].Name, doc.Sections[1].Name)
+	}
+	// Definitions are collected in document order.
+	if len(doc.Footnotes) != 2 {
+		t.Fatalf("Footnotes len: got %d, want 2", len(doc.Footnotes))
+	}
+	if doc.Footnotes[0].Name != "a" || doc.Footnotes[0].Value != "Mid-document note." {
+		t.Errorf("Footnotes[0]: got {%q %q}", doc.Footnotes[0].Name, doc.Footnotes[0].Value)
+	}
+	if doc.Footnotes[1].Name != "b" || doc.Footnotes[1].Value != "Trailing note." {
+		t.Errorf("Footnotes[1]: got {%q %q}", doc.Footnotes[1].Name, doc.Footnotes[1].Value)
+	}
+	// No definition text leaks into a body; inline references stay put.
+	for i, s := range doc.Sections {
+		if strings.Contains(s.Body, "note.") {
+			t.Errorf("Sections[%d].Body contains definition text: %q", i, s.Body)
+		}
+	}
+	if doc.Sections[0].Body != "Text one.[^a]" {
+		t.Errorf("Sections[0].Body: got %q", doc.Sections[0].Body)
+	}
+}
+
+func TestGetSubSection_footnoteNotInValue(t *testing.T) {
+	src := "## notes\n\n### one\n\nBody one.[^z]\n\n[^z]: note z.\n\n### two\n\nBody two.\n"
+	s := GetSubSection([]byte(src), "notes")
+	if len(s.List) != 2 {
+		t.Fatalf("List len: got %d, want 2", len(s.List))
+	}
+	if s.List[0].Value != "Body one.[^z]" {
+		t.Errorf("List[0].Value: got %q, want %q", s.List[0].Value, "Body one.[^z]")
+	}
+}
+
+// goldmark v2 resolves backslash escapes and entity references at parse time,
+// so inline text reaches Pair.Name/Value decoded rather than raw.
+func TestParse_escapedKey(t *testing.T) {
+	doc := Parse([]byte("## s\n\n- **a\\*b** v1\n- **plain** x\\*y\n"))
+	list := doc.Sections[0].List
+	if len(list) != 2 {
+		t.Fatalf("List len: got %d, want 2", len(list))
+	}
+	if list[0].Name != "a*b" {
+		t.Errorf("List[0].Name: got %q, want %q", list[0].Name, "a*b")
+	}
+	if list[1].Value != "x*y" {
+		t.Errorf("List[1].Value: got %q, want %q", list[1].Value, "x*y")
+	}
+}
